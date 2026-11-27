@@ -2,10 +2,15 @@ import './styles.css';
 import type { FilmState, EndId } from './core/types';
 import { loadState, saveState, defaultState, clearStorage } from './core/state';
 import { approveJoin } from './core/actions';
+import { getAnalysis, analysisMetrics } from './core/analysis';
 import { renderEditor } from './ui/editor';
 import { renderBoard, type BoardView } from './ui/board';
 import { renderGuidance } from './ui/guidance';
 import type { AppCtx } from './ui/types';
+
+// 调试句柄：浏览器控制台可观察实际执行的成卷分析轮数
+(window as unknown as Record<string, unknown>).__analysisMetrics =
+  analysisMetrics;
 
 class App {
   private state: FilmState;
@@ -96,11 +101,14 @@ class App {
   }
 
   private renderAll(): void {
+    // 同一版「胶片条件 + 核定清单」只算这一轮；三个视图共用，
+    // 点选/取消选中断端（不改状态）时直接沿用缓存结果。
+    const analysis = getAnalysis(this.state);
     renderEditor(this.editorRoot, this.state, this.ctx);
-    renderBoard(this.boardRoot, this.state, this.view, this.ctx, (id) =>
+    renderBoard(this.boardRoot, this.state, this.view, analysis, (id) =>
       this.onBoardSelect(id),
     );
-    renderGuidance(this.guidanceRoot, this.state, this.ctx);
+    renderGuidance(this.guidanceRoot, this.state, analysis, this.ctx);
   }
 
   private onBoardSelect(payload: EndId | null): void {

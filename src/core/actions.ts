@@ -4,10 +4,10 @@ import type {
   EndId,
   Side,
   ProjectionMode,
-  ApprovedJoin,
 } from './types';
 import { parseEndId } from './types';
-import { checkJoin, isSolvable } from './solver';
+import { checkJoin } from './solver';
+import { getAnalysis } from './analysis';
 import { makeSegment } from './state';
 
 export interface ApproveResult {
@@ -18,7 +18,9 @@ export interface ApproveResult {
 
 /**
  * 核定一条接缝。
- * 静态规则不过，或新核定使整卷无解 → 拒绝并保留原状态与原接片指引。
+ * 静态规则不过 → 直接拒绝；通过后查询本轮成卷分析：
+ * 该接缝不能出现在任何（保留全部已核定接缝的）完整拼法中
+ * → 拒绝并保留原状态与原接片指引；符合才登记。
  */
 export function approveJoin(
   state: FilmState,
@@ -28,15 +30,13 @@ export function approveJoin(
   const check = checkJoin(state, a, b);
   if (!check.ok) return { state, error: check.reason };
 
-  const candidate: ApprovedJoin = { a, b };
-  const next: FilmState = { ...state, joins: [...state.joins, candidate] };
-  if (!isSolvable(next)) {
+  if (!getAnalysis(state).seamViable(a, b)) {
     return {
       state,
-      error: `冲突：核定 ${a} ↔ ${b} 后，整卷将无法从卷首拼到卷尾。已保留原有核定与接片指引。`,
+      error: `冲突：接缝 ${a} ↔ ${b} 不能出现在任何保留全部已核定接缝的完整拼法中。已保留原有核定与接片指引。`,
     };
   }
-  return { state: next };
+  return { state: { ...state, joins: [...state.joins, { a, b }] } };
 }
 
 export function removeJoin(state: FilmState, index: number): FilmState {

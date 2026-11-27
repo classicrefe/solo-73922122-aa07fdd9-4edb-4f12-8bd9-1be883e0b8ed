@@ -68,23 +68,16 @@ export interface SolveResult {
 const SOLUTION_CAP = 500;
 
 /**
- * 判定在给定状态下，整卷是否存在一条
- * 「卷首 → …（每段恰好一次、核定接缝全部保留）… → 卷尾」的拼法。
- *
- * 采用带回溯的深度优先搜索：每段最多两种朝向，n ≤ 12，
- * 并以记号相容性、放映方向、核定接缝做强剪枝。
+ * 成卷条件的静态检查；返回 null 表示通过，否则为不可解原因。
+ * 检查项与消息文案保持原有规则不变。
  */
-export function solve(state: FilmState, limit = SOLUTION_CAP): SolveResult {
+function validateState(state: FilmState): string | null {
   const segs = state.segments;
   if (segs.length < 2) {
-    return { solvable: false, solutions: [], reason: '至少需要 2 段胶片。' };
+    return '至少需要 2 段胶片。';
   }
   if (!state.reelHead || !state.reelTail) {
-    return {
-      solvable: false,
-      solutions: [],
-      reason: '请先指定整卷的卷首端与卷尾端。',
-    };
+    return '请先指定整卷的卷首端与卷尾端。';
   }
 
   const segById = new Map<number, Segment>();
@@ -92,18 +85,11 @@ export function solve(state: FilmState, limit = SOLUTION_CAP): SolveResult {
 
   const head = parseEndId(state.reelHead);
   const tail = parseEndId(state.reelTail);
-  const headSegRaw = segById.get(head.segmentId);
-  const tailSeg = segById.get(tail.segmentId);
-  if (!headSegRaw || !tailSeg) {
-    return { solvable: false, solutions: [], reason: '卷首/卷尾端无效。' };
+  if (!segById.get(head.segmentId) || !segById.get(tail.segmentId)) {
+    return '卷首/卷尾端无效。';
   }
-  const headSeg: Segment = headSegRaw;
   if (head.segmentId === tail.segmentId && segs.length > 1) {
-    return {
-      solvable: false,
-      solutions: [],
-      reason: '多段胶片的卷首与卷尾不能在同一段上。',
-    };
+    return '多段胶片的卷首与卷尾不能在同一段上。';
   }
 
   const { map: partner } = buildPartnerMap(state.joins);
@@ -113,133 +99,252 @@ export function solve(state: FilmState, limit = SOLUTION_CAP): SolveResult {
     const a = parseEndId(j.a);
     const b = parseEndId(j.b);
     if (a.segmentId === b.segmentId) {
-      return {
-        solvable: false,
-        solutions: [],
-        reason: `核定接缝 ${j.a} ↔ ${j.b} 位于同一段胶片上，无法接片。`,
-      };
+      return `核定接缝 ${j.a} ↔ ${j.b} 位于同一段胶片上，无法接片。`;
     }
     const sa = segById.get(a.segmentId)!;
     const sb = segById.get(b.segmentId)!;
     if (!shareMark(sa, a.side, sb, b.side)) {
-      return {
-        solvable: false,
-        solutions: [],
-        reason: `核定接缝 ${j.a} ↔ ${j.b} 两端没有共同记号。`,
-      };
+      return `核定接缝 ${j.a} ↔ ${j.b} 两端没有共同记号。`;
     }
   }
 
   // 卷首端既不能有核定接缝，也不能被接片进入（它是链的起点）
   if (partner.has(state.reelHead)) {
-    return {
-      solvable: false,
-      solutions: [],
-      reason: '卷首端不能参与接缝。',
-    };
+    return '卷首端不能参与接缝。';
   }
   // 卷尾端不能有核定接缝；但末段通过自由接片进入卷尾端是正常拼法
   if (partner.has(state.reelTail)) {
-    return {
-      solvable: false,
-      solutions: [],
-      reason: '卷尾端不能参与核定接缝。',
-    };
+    return '卷尾端不能参与核定接缝。';
   }
-
-  const solutions: Solution[] = [];
-  const used = new Set<number>();
-  const path: Placement[] = [];
-
-  /**
-   * @param curDownEnd 当前路径最后一段朝卷尾的端；null 表示尚未放置首段
-   */
-  function dfs(curDownEnd: EndId | null): void {
-    if (solutions.length >= limit) return;
-    if (used.size === segs.length) {
-      if (curDownEnd === state.reelTail) {
-        solutions.push({ placements: path.map((p) => ({ ...p })) });
-      }
-      return;
-    }
-
-    if (curDownEnd === null) {
-      // 首段：必须是卷首所在段，且其朝卷首端就是卷首端
-      if (used.has(headSeg.id)) return;
-      for (const reversed of [false, true]) {
-        if (!orientationAllowed(headSeg, reversed)) continue;
-        const { upstreamSide, downstreamSide } = placementEnds(headSeg, reversed);
-        if (upstreamSide !== head.side) continue;
-        place(headSeg, reversed, upstreamSide, downstreamSide);
-      }
-      return;
-    }
-
-    const cur = parseEndId(curDownEnd);
-    const curSeg = segById.get(cur.segmentId)!;
-    const forced = partner.get(curDownEnd);
-
-    if (forced) {
-      // 当前端已核定：下一段是唯一的，朝向由核定关系唯一确定
-      const f = parseEndId(forced);
-      if (used.has(f.segmentId)) return;
-      const next = segById.get(f.segmentId);
-      if (!next) return;
-      for (const reversed of [false, true]) {
-        if (!orientationAllowed(next, reversed)) continue;
-        const { upstreamSide, downstreamSide } = placementEnds(next, reversed);
-        if (upstreamSide !== f.side) continue;
-        place(next, reversed, upstreamSide, downstreamSide);
-      }
-      return;
-    }
-
-    // 自由选择下一段。卷尾端只能作为整条链的结束：
-    // 它可以被接片进入（此时下一段就是末段），但其上不能有核定接缝，
-    // 且进入后若仍有未用段，回溯自然找不到后续。
-    for (const next of segs) {
-      if (used.has(next.id)) continue;
-      for (const reversed of [false, true]) {
-        if (!orientationAllowed(next, reversed)) continue;
-        const { upstreamSide, downstreamSide } = placementEnds(next, reversed);
-        const upId = endId(next.id, upstreamSide);
-        if (partner.has(upId)) continue; // 该端已核定给别的端
-        if (!shareMark(curSeg, cur.side, next, upstreamSide)) continue;
-        place(next, reversed, upstreamSide, downstreamSide);
-      }
-    }
-  }
-
-  function place(
-    seg: Segment,
-    reversed: boolean,
-    upstreamSide: Side,
-    downstreamSide: Side,
-  ): void {
-    const placement: Placement = {
-      segmentId: seg.id,
-      reversed,
-      upstreamSide,
-      downstreamSide,
-    };
-    used.add(seg.id);
-    path.push(placement);
-    dfs(endId(seg.id, downstreamSide));
-    path.pop();
-    used.delete(seg.id);
-  }
-
-  dfs(null);
-
-  return {
-    solvable: solutions.length > 0,
-    solutions,
-    reason: solutions.length ? undefined : '当前条件下无法拼成完整一卷。',
-  };
+  return null;
 }
 
-export function isSolvable(state: FilmState): boolean {
-  return solve(state, 1).solvable;
+/**
+ * 一轮成卷分析的 DP 表。
+ *
+ * 状态 = (已用段集合 mask, 链末段 i, 链末段朝向 o)，共 O(n·2ⁿ) 个；
+ * 转移 = 在链尾再摆放一段（遵守记号相容、放映方向、核定接缝强制/占用规则），
+ * 每个状态至多 2n 条转移，全部转移检查至多 O(n²·2ⁿ) 次。
+ *
+ * - reachable：从卷首出发可达（前向一遍，mask 递增）；
+ * - canFinish：从该状态能走完到卷尾（后向一遍，mask 递减）；
+ * - edgeGood：「既可达又能完结」的摆放转移 —— 即出现在至少一种完整拼法中的接缝。
+ */
+interface DpTables {
+  n: number;
+  segIdx: Map<number, number>;
+  reachable: Uint8Array;
+  canFinish: Uint8Array;
+  edgeGood: Uint8Array;
+  oriUp: Int32Array;
+  oriDown: Int32Array;
+  oriByUp: Int32Array;
+  oriByDown: Int32Array;
+  headSegIdx: number;
+  transitions: number;
+  stateId(mask: number, i: number, o: number): number;
+  forEachTransition(
+    mask: number,
+    i: number,
+    o: number,
+    cb: (j: number, o2: number) => void,
+  ): void;
+  placementOf(i: number, o: number): Placement;
+}
+
+/** 运行一轮 DP（调用方须先通过 validateState） */
+function computeTables(state: FilmState): DpTables {
+  const segs = state.segments;
+  const n = segs.length;
+  const segIdx = new Map<number, number>();
+  segs.forEach((s, i) => segIdx.set(s.id, i));
+
+  const head = parseEndId(state.reelHead!);
+  const tail = parseEndId(state.reelTail!);
+
+  // 端索引：段下标*2 + (R?1:0)
+  const endCount = 2 * n;
+  const endIndex = (i: number, side: Side): number =>
+    i * 2 + (side === 'R' ? 1 : 0);
+  const sideOfIdx = (e: number): Side => ((e & 1) === 0 ? 'L' : 'R');
+
+  // 端与端的记号相容矩阵
+  const compat = new Uint8Array(endCount * endCount);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      for (let si = 0; si < 2; si++) {
+        for (let sj = 0; sj < 2; sj++) {
+          if (
+            shareMark(
+              segs[i],
+              si === 0 ? 'L' : 'R',
+              segs[j],
+              sj === 0 ? 'L' : 'R',
+            )
+          ) {
+            compat[(i * 2 + si) * endCount + (j * 2 + sj)] = 1;
+          }
+        }
+      }
+    }
+  }
+
+  // 每个 (段, 朝向) 的合法性，以及朝卷首 / 朝卷尾的端
+  const oriAllowed = new Uint8Array(n * 2);
+  const oriUp = new Int32Array(n * 2);
+  const oriDown = new Int32Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    for (let o = 0; o < 2; o++) {
+      const reversed = o === 1;
+      oriAllowed[i * 2 + o] = orientationAllowed(segs[i], reversed) ? 1 : 0;
+      const { upstreamSide, downstreamSide } = placementEnds(segs[i], reversed);
+      oriUp[i * 2 + o] = endIndex(i, upstreamSide);
+      oriDown[i * 2 + o] = endIndex(i, downstreamSide);
+    }
+  }
+  // 反查：以某端为朝卷首端 / 朝卷尾端的合法朝向（至多一个，不存在为 -1）
+  const oriByUp = new Int32Array(endCount).fill(-1);
+  const oriByDown = new Int32Array(endCount).fill(-1);
+  for (let i = 0; i < n; i++) {
+    for (let o = 0; o < 2; o++) {
+      if (!oriAllowed[i * 2 + o]) continue;
+      oriByUp[oriUp[i * 2 + o]] = o;
+      oriByDown[oriDown[i * 2 + o]] = o;
+    }
+  }
+
+  // 核定接缝的端配对（端索引级）
+  const partner = new Int32Array(endCount).fill(-1);
+  for (const j of state.joins) {
+    const a = parseEndId(j.a);
+    const b = parseEndId(j.b);
+    const ia = segIdx.get(a.segmentId);
+    const ib = segIdx.get(b.segmentId);
+    if (ia === undefined || ib === undefined) continue; // 防御：端已随段删除
+    partner[endIndex(ia, a.side)] = endIndex(ib, b.side);
+    partner[endIndex(ib, b.side)] = endIndex(ia, a.side);
+  }
+
+  const headSegIdx = segIdx.get(head.segmentId)!;
+  const headEnd = endIndex(headSegIdx, head.side);
+  const tailEnd = endIndex(segIdx.get(tail.segmentId)!, tail.side);
+
+  const maskCount = 1 << n;
+  const full = maskCount - 1;
+  const stateId = (mask: number, i: number, o: number): number =>
+    (mask * n + i) * 2 + o;
+  const reachable = new Uint8Array(maskCount * n * 2);
+  const canFinish = new Uint8Array(maskCount * n * 2);
+  // 「出现在至少一种完整拼法中」的摆放转移：(i*2+o) * 2n + (j*2+o2)
+  const edgeGood = new Uint8Array(n * 2 * n * 2);
+
+  let transitions = 0;
+
+  /**
+   * 枚举状态 (mask, i, o) 的全部合法摆放转移。
+   * 规则与原回溯求解器一致：
+   * - 链末端已有核定接缝 → 强制接到核定端（朝向须让核定端朝卷首）；
+   * - 否则自由接下一段：该端的朝卷首端不能已核定给别人，且记号相容。
+   */
+  function forEachTransition(
+    mask: number,
+    i: number,
+    o: number,
+    cb: (j: number, o2: number) => void,
+  ): void {
+    const down = oriDown[i * 2 + o];
+    const forced = partner[down];
+    if (forced >= 0) {
+      const j = forced >> 1;
+      if (mask & (1 << j)) return;
+      for (let o2 = 0; o2 < 2; o2++) {
+        transitions++;
+        if (!oriAllowed[j * 2 + o2]) continue;
+        if (oriUp[j * 2 + o2] !== forced) continue;
+        cb(j, o2);
+      }
+      return;
+    }
+    for (let j = 0; j < n; j++) {
+      if (mask & (1 << j)) continue;
+      for (let o2 = 0; o2 < 2; o2++) {
+        transitions++;
+        if (!oriAllowed[j * 2 + o2]) continue;
+        const up = oriUp[j * 2 + o2];
+        if (partner[up] >= 0) continue; // 该端已核定给别的端
+        if (!compat[down * endCount + up]) continue;
+        cb(j, o2);
+      }
+    }
+  }
+
+  // 前向：从卷首可达。首段必须是卷首所在段，且朝卷首端就是卷首端。
+  for (let o = 0; o < 2; o++) {
+    if (oriAllowed[headSegIdx * 2 + o] && oriUp[headSegIdx * 2 + o] === headEnd) {
+      reachable[stateId(1 << headSegIdx, headSegIdx, o)] = 1;
+    }
+  }
+  // mask 的真子集数值上必小于 mask，单趟递增即可完成松弛
+  for (let mask = 1; mask < maskCount; mask++) {
+    for (let i = 0; i < n; i++) {
+      if (!(mask & (1 << i))) continue;
+      for (let o = 0; o < 2; o++) {
+        if (!reachable[stateId(mask, i, o)]) continue;
+        forEachTransition(mask, i, o, (j, o2) => {
+          reachable[stateId(mask | (1 << j), j, o2)] = 1;
+        });
+      }
+    }
+  }
+
+  // 后向：能走完到卷尾；同时标记「可达且能完结」的摆放转移
+  for (let i = 0; i < n; i++) {
+    for (let o = 0; o < 2; o++) {
+      canFinish[stateId(full, i, o)] = oriDown[i * 2 + o] === tailEnd ? 1 : 0;
+    }
+  }
+  for (let mask = full - 1; mask >= 1; mask--) {
+    for (let i = 0; i < n; i++) {
+      if (!(mask & (1 << i))) continue;
+      for (let o = 0; o < 2; o++) {
+        let ok = 0;
+        const fromReachable = reachable[stateId(mask, i, o)] === 1;
+        forEachTransition(mask, i, o, (j, o2) => {
+          if (canFinish[stateId(mask | (1 << j), j, o2)]) {
+            ok = 1;
+            if (fromReachable) {
+              edgeGood[(i * 2 + o) * n * 2 + (j * 2 + o2)] = 1;
+            }
+          }
+        });
+        canFinish[stateId(mask, i, o)] = ok;
+      }
+    }
+  }
+
+  const placementOf = (i: number, o: number): Placement => ({
+    segmentId: segs[i].id,
+    reversed: o === 1,
+    upstreamSide: sideOfIdx(oriUp[i * 2 + o]),
+    downstreamSide: sideOfIdx(oriDown[i * 2 + o]),
+  });
+
+  return {
+    n,
+    segIdx,
+    reachable,
+    canFinish,
+    edgeGood,
+    oriUp,
+    oriDown,
+    oriByUp,
+    oriByDown,
+    headSegIdx,
+    transitions,
+    stateId,
+    forEachTransition,
+    placementOf,
+  };
 }
 
 /** 沿已核定接缝，从卷首出发，得到当前已锁定的拼链 */
@@ -318,58 +423,230 @@ export interface CandidateJoin {
 }
 
 /**
+ * 一轮成卷分析的完整结果。
+ * 同一版「胶片条件 + 核定清单」只需计算一次，
+ * 画布、指引与核定查询全部从本结果读取。
+ */
+export interface RollAnalysis {
+  /** 当前条件 + 核定清单下，整卷是否能拼成 */
+  solvable: boolean;
+  /** 不可解的原因（供提示用） */
+  reason?: string;
+  /** 沿已核定接缝从卷首走出的链与第一处待接断口 */
+  walk: PrefixWalk;
+  /** 第一处待接断口的全部可行对接端（保留全部核定且仍能拼完整卷） */
+  candidates: CandidateJoin[];
+  /** 有解时给出一条完整拼法 */
+  example: Solution | null;
+  /** 该接缝能否出现在至少一种（保留全部已核定接缝的）完整拼法中 */
+  seamViable(a: EndId, b: EndId): boolean;
+  /** 本轮分析规模统计：摆放转移检查次数，上界 O(n²·2ⁿ) */
+  stats: { segments: number; states: number; transitions: number };
+}
+
+/**
+ * 对同一版「胶片条件 + 核定清单」运行一轮成卷分析：
+ * 可解性、第一断口可行对接端、一条完整拼法、接缝可查性一次算齐。
+ *
+ * 摆放转移检查次数 ≤ 2·n·2ⁿ·2n = O(n²·2ⁿ)（前向 + 后向两趟 DP），
+ * 候选枚举与拼法重建只再贡献 O(n²) 次。
+ */
+export function analyzeRoll(state: FilmState): RollAnalysis {
+  const walk = walkApprovedPrefix(state);
+  const segs = state.segments;
+  const n = segs.length;
+
+  const invalid = validateState(state);
+  if (invalid !== null) {
+    return {
+      solvable: false,
+      reason: invalid,
+      walk,
+      candidates: [],
+      example: null,
+      seamViable: () => false,
+      stats: { segments: n, states: 0, transitions: 0 },
+    };
+  }
+
+  const dp = computeTables(state);
+  const full = (1 << n) - 1;
+
+  let solvable = false;
+  for (let i = 0; i < n && !solvable; i++) {
+    for (let o = 0; o < 2; o++) {
+      if (
+        dp.reachable[dp.stateId(full, i, o)] &&
+        dp.canFinish[dp.stateId(full, i, o)]
+      ) {
+        solvable = true;
+        break;
+      }
+    }
+  }
+
+  // 一条完整拼法：从卷首出发，每步沿「能完结」的转移走，必然到达卷尾
+  let example: Solution | null = null;
+  if (solvable) {
+    const placements: Placement[] = [];
+    let mask = 1 << dp.headSegIdx;
+    let cur = -1;
+    for (let o = 0; o < 2; o++) {
+      if (
+        dp.reachable[dp.stateId(mask, dp.headSegIdx, o)] &&
+        dp.canFinish[dp.stateId(mask, dp.headSegIdx, o)]
+      ) {
+        cur = o;
+        break;
+      }
+    }
+    placements.push(dp.placementOf(dp.headSegIdx, cur));
+    let i = dp.headSegIdx;
+    let o = cur;
+    while (mask !== full) {
+      let advanced = false;
+      dp.forEachTransition(mask, i, o, (j, o2) => {
+        if (advanced) return;
+        if (!dp.canFinish[dp.stateId(mask | (1 << j), j, o2)]) return;
+        placements.push(dp.placementOf(j, o2));
+        mask |= 1 << j;
+        i = j;
+        o = o2;
+        advanced = true;
+      });
+      if (!advanced) break; // 防御：solvable 为真时不会发生
+    }
+    example = { placements };
+  }
+
+  // 第一处待接断口的可行对接端：从已核定链的链末状态出发，
+  // 凡「转移后仍能走完到卷尾」的端全部列出（与原 isSolvable 试接判定等价）。
+  const candidates: CandidateJoin[] = [];
+  if (walk.openEnd && walk.chain.length > 0) {
+    let chainMask = 0;
+    for (const p of walk.chain) chainMask |= 1 << dp.segIdx.get(p.segmentId)!;
+    const lastP = walk.chain[walk.chain.length - 1];
+    const li = dp.segIdx.get(lastP.segmentId)!;
+    const lo = lastP.reversed ? 1 : 0;
+
+    const goodEnds = new Set<number>(); // 端索引
+    dp.forEachTransition(chainMask, li, lo, (j, o2) => {
+      if (dp.canFinish[dp.stateId(chainMask | (1 << j), j, o2)]) {
+        goodEnds.add(dp.oriUp[j * 2 + o2]);
+      }
+    });
+
+    const open = parseEndId(walk.openEnd);
+    const openSeg = segs[dp.segIdx.get(open.segmentId)!];
+    for (let j = 0; j < n; j++) {
+      for (const side of ['L', 'R'] as Side[]) {
+        const e = j * 2 + (side === 'R' ? 1 : 0);
+        if (!goodEnds.has(e)) continue;
+        candidates.push({
+          end: endId(segs[j].id, side),
+          viaMarks: sharedMarksList(openSeg, open.side, segs[j], side),
+        });
+      }
+    }
+  }
+
+  // 接缝可查性：接缝 (a,b) 能出现在至少一种完整拼法中
+  // ⟺ 存在一条「可达且能完结」的摆放转移跨过它（两个方向任取其一）。
+  const seamViable = (a: EndId, b: EndId): boolean => {
+    if (!solvable) return false;
+    const dir = (down: EndId, up: EndId): boolean => {
+      const d = parseEndId(down);
+      const u = parseEndId(up);
+      const di = dp.segIdx.get(d.segmentId);
+      const ui = dp.segIdx.get(u.segmentId);
+      if (di === undefined || ui === undefined || di === ui) return false;
+      const o = dp.oriByDown[di * 2 + (d.side === 'R' ? 1 : 0)];
+      const o2 = dp.oriByUp[ui * 2 + (u.side === 'R' ? 1 : 0)];
+      if (o < 0 || o2 < 0) return false;
+      return dp.edgeGood[(di * 2 + o) * dp.n * 2 + (ui * 2 + o2)] === 1;
+    };
+    return dir(a, b) || dir(b, a);
+  };
+
+  return {
+    solvable,
+    reason: solvable ? undefined : '当前条件下无法拼成完整一卷。',
+    walk,
+    candidates,
+    example,
+    seamViable,
+    stats: {
+      segments: n,
+      states: (1 << n) * n * 2,
+      transitions: dp.transitions,
+    },
+  };
+}
+
+/**
+ * 判定在给定状态下，整卷是否存在一条
+ * 「卷首 → …（每段恰好一次、核定接缝全部保留）… → 卷尾」的拼法，
+ * 并枚举至多 limit 条完整拼法。
+ *
+ * 实现：先跑一轮 DP（见 analyzeRoll），随后只在「能完结」的转移上枚举，
+ * 枚举开销与输出条数成正比，不再做无效回溯。
+ */
+export function solve(state: FilmState, limit = SOLUTION_CAP): SolveResult {
+  const invalid = validateState(state);
+  if (invalid !== null) {
+    return { solvable: false, solutions: [], reason: invalid };
+  }
+
+  const dp = computeTables(state);
+  const n = dp.n;
+  const full = (1 << n) - 1;
+  const solutions: Solution[] = [];
+  const path: Placement[] = [];
+
+  function dfs(mask: number, i: number, o: number): void {
+    if (solutions.length >= limit) return;
+    if (mask === full) {
+      // canFinish 不变量保证此时链末端就是卷尾端
+      solutions.push({ placements: path.map((p) => ({ ...p })) });
+      return;
+    }
+    dp.forEachTransition(mask, i, o, (j, o2) => {
+      if (solutions.length >= limit) return;
+      if (!dp.canFinish[dp.stateId(mask | (1 << j), j, o2)]) return;
+      path.push(dp.placementOf(j, o2));
+      dfs(mask | (1 << j), j, o2);
+      path.pop();
+    });
+  }
+
+  for (let o = 0; o < 2; o++) {
+    const start = dp.stateId(1 << dp.headSegIdx, dp.headSegIdx, o);
+    if (dp.reachable[start] && dp.canFinish[start]) {
+      path.push(dp.placementOf(dp.headSegIdx, o));
+      dfs(1 << dp.headSegIdx, dp.headSegIdx, o);
+      path.pop();
+    }
+  }
+
+  return {
+    solvable: solutions.length > 0,
+    solutions,
+    reason: solutions.length ? undefined : '当前条件下无法拼成完整一卷。',
+  };
+}
+
+export function isSolvable(state: FilmState): boolean {
+  return analyzeRoll(state).solvable;
+}
+
+/**
  * 找到第一处待接断口，并枚举：
  * 保留全部已核定接缝、且能拼完整卷的所有对接端。
  */
 export function firstBreakCandidates(
   state: FilmState,
 ): { walk: PrefixWalk; candidates: CandidateJoin[] } {
-  const walk = walkApprovedPrefix(state);
-  const candidates: CandidateJoin[] = [];
-  if (!walk.openEnd) return { walk, candidates };
-
-  const segById = new Map<number, Segment>();
-  for (const s of state.segments) segById.set(s.id, s);
-  const open = parseEndId(walk.openEnd);
-  const openSeg = segById.get(open.segmentId)!;
-  const tail = state.reelTail ? parseEndId(state.reelTail) : null;
-  const usedSegs = new Set(walk.chain.map((p) => p.segmentId));
-
-  for (const seg of state.segments) {
-    if (usedSegs.has(seg.id)) continue;
-    for (const side of ['L', 'R'] as Side[]) {
-      const upId = endId(seg.id, side);
-      if (upId === state.reelHead) continue;
-      // 卷尾端只在该段能作为末段（即其下游端就是卷尾）时才可对接
-      if (upId === state.reelTail) {
-        if (!tail) continue;
-        const canBeLast =
-          (orientationAllowed(seg, false) &&
-            placementEnds(seg, false).upstreamSide === side &&
-            placementEnds(seg, false).downstreamSide === tail.side) ||
-          (orientationAllowed(seg, true) &&
-            placementEnds(seg, true).upstreamSide === side &&
-            placementEnds(seg, true).downstreamSide === tail.side);
-        if (!canBeLast) continue;
-      }
-      // 该端必须能作为某合法朝向的朝卷首端
-      const canBeUpstream =
-        (orientationAllowed(seg, false) &&
-          placementEnds(seg, false).upstreamSide === side) ||
-        (orientationAllowed(seg, true) &&
-          placementEnds(seg, true).upstreamSide === side);
-      if (!canBeUpstream) continue;
-      const via = sharedMarksList(openSeg, open.side, seg, side);
-      if (via.length === 0) continue;
-
-      // 关键：加入这条试拼接缝后，整卷仍须有解
-      const trial: FilmState = {
-        ...state,
-        joins: [...state.joins, { a: walk.openEnd, b: upId }],
-      };
-      if (isSolvable(trial)) candidates.push({ end: upId, viaMarks: via });
-    }
-  }
+  const { walk, candidates } = analyzeRoll(state);
   return { walk, candidates };
 }
 
@@ -383,7 +660,7 @@ function sharedMarksList(
   return marksAt(a, aSide).filter((m) => set.has(m));
 }
 
-/** 核定接缝前的静态检查（动态可解性由调用方再跑 solve） */
+/** 核定接缝前的静态检查（动态可解性由调用方查询成卷分析结果） */
 export type JoinCheck =
   | { ok: true }
   | { ok: false; reason: string };

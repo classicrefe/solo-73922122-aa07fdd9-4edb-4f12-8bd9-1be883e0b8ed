@@ -1,8 +1,7 @@
 import type { FilmState, EndId } from '../core/types';
 import { endId } from '../core/types';
 import { parseMarks } from '../core/marks';
-import type { AppCtx } from './types';
-import { firstBreakCandidates } from '../core/solver';
+import type { RollAnalysis } from '../core/analysis';
 
 export interface BoardView {
   selected: EndId | null;
@@ -18,7 +17,7 @@ export function renderBoard(
   root: HTMLElement,
   state: FilmState,
   view: BoardView,
-  _ctx: AppCtx,
+  analysis: RollAnalysis,
   onSelect: (id: EndId | null) => void,
 ): void {
   root.innerHTML = '';
@@ -47,7 +46,7 @@ export function renderBoard(
     joinedEnds.add(j.b);
   }
 
-  const { walk, candidates } = firstBreakCandidates(state);
+  const { walk, candidates } = analysis;
   const candidateEnds = new Set(candidates.map((c) => c.end));
   const breakEnd = walk.openEnd;
 

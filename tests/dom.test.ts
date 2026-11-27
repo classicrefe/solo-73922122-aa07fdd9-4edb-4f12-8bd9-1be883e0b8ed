@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, beforeAll, vi } from 'vitest';
 import { defaultState, saveState } from '../src/core/state';
+import { multiSolution12 } from './fixtures';
 
 beforeAll(() => {
   // jsdom 不实现 rAF，用宏任务兜底（仅影响 SVG 连线绘制时机）
@@ -132,5 +133,70 @@ describe('接片台 DOM 交互', () => {
     const errs = [...doc.querySelectorAll('.status-line.err')].map((e) => e.textContent);
     expect(errs.some((t) => t!.includes('没有任何对接端'))).toBe(true);
     expect(doc.querySelectorAll('.candidate-row')).toHaveLength(0);
+  });
+});
+
+describe('12 段多拼法胶片的集中分析', () => {
+  it('点选断端不重算整卷；核定/撤销各算一轮；拒绝保留核定与指引', async () => {
+    localStorage.clear();
+    saveState(multiSolution12());
+    const doc = await boot();
+    // 与 main.ts 同一模块实例，统计实际执行的分析轮数
+    const { analysisMetrics } = await import('../src/core/analysis.ts');
+
+    expect(doc.querySelectorAll('.seg-block')).toHaveLength(12);
+    expect(doc.querySelectorAll('.end-node')).toHaveLength(24);
+    expect(doc.querySelector('.status-line.ok')?.textContent).toContain('存在完整拼卷方案');
+    expect(doc.querySelector('.chain .pending')?.textContent).toContain('1-R');
+    // 第一断口 1-R 的全部可行对接端：S2..S11 的左右端共 20 个
+    expect(doc.querySelectorAll('.candidate-row')).toHaveLength(20);
+
+    // 点选再取消选中：只动视图选中态，不触发新一轮成卷分析
+    const r0 = analysisMetrics.computedRounds;
+    clickEnd(doc, '1-R');
+    expect(doc.querySelector('.end-node.selected')?.getAttribute('data-end-id')).toBe('1-R');
+    clickEnd(doc, '1-R'); // 再次点击取消选中
+    expect(doc.querySelector('.end-node.selected')).toBeNull();
+    clickEnd(doc, '3-R');
+    clickEnd(doc, '3-R');
+    expect(analysisMetrics.computedRounds).toBe(r0);
+
+    // 手选两端核定一条可行接缝：1-R ↔ 5-R（多拼法下可成卷）
+    clickEnd(doc, '1-R');
+    clickEnd(doc, '5-R');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(doc.querySelectorAll('.join-row')).toHaveLength(1);
+    expect(doc.querySelector('.chain .pending')?.textContent).toContain('5-L');
+    expect(doc.querySelectorAll('.candidate-row')).toHaveLength(18);
+    // 核定清单变了 → 恰好重算一轮
+    expect(analysisMetrics.computedRounds).toBe(r0 + 1);
+
+    // 拒绝：5-L ↔ 12-L 记号相容，但 S5 之后还有 9 段无处安放，
+    // 该接缝不能出现在任何完整拼法中；已核定接缝与指引保留，状态未变 → 沿用缓存不重算
+    clickEnd(doc, '5-L');
+    clickEnd(doc, '12-L');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(doc.querySelector('#toast .status-line.err')?.textContent).toMatch(/冲突/);
+    expect(doc.querySelectorAll('.join-row')).toHaveLength(1);
+    expect(doc.querySelectorAll('.candidate-row')).toHaveLength(18);
+    expect(analysisMetrics.computedRounds).toBe(r0 + 1);
+
+    // 从指引一键核定当前断口 5-L 的第一个可行对接端（2-L）
+    candidateButtons(doc)[0].click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(doc.querySelectorAll('.join-row')).toHaveLength(2);
+    expect(analysisMetrics.computedRounds).toBe(r0 + 2);
+
+    // 撤销两条接缝：断口回到 1-R，候选恢复 20 个
+    const undo = () =>
+      (doc.querySelector('.join-row button') as HTMLButtonElement).click();
+    undo();
+    await new Promise((r) => setTimeout(r, 0));
+    undo();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(doc.querySelectorAll('.join-row')).toHaveLength(0);
+    expect(doc.querySelector('.chain .pending')?.textContent).toContain('1-R');
+    expect(doc.querySelectorAll('.candidate-row')).toHaveLength(20);
+    expect(analysisMetrics.computedRounds).toBe(r0 + 4);
   });
 });

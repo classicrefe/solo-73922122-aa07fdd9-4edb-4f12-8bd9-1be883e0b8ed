@@ -1,10 +1,7 @@
 import type { FilmState, EndId } from '../core/types';
 import { endId, parseEndId } from '../core/types';
-import {
-  solve,
-  firstBreakCandidates,
-  walkApprovedPrefix,
-} from '../core/solver';
+import type { PrefixWalk, CandidateJoin } from '../core/solver';
+import type { RollAnalysis } from '../core/analysis';
 import { approveJoin, removeJoin, resetJoins } from '../core/actions';
 import { commonMarks } from '../core/marks';
 import type { AppCtx } from './types';
@@ -12,6 +9,7 @@ import type { AppCtx } from './types';
 export function renderGuidance(
   root: HTMLElement,
   state: FilmState,
+  analysis: RollAnalysis,
   ctx: AppCtx,
 ): void {
   root.innerHTML = '';
@@ -19,33 +17,26 @@ export function renderGuidance(
   panel.className = 'panel';
   panel.innerHTML = '<h2>③ 接片指引</h2>';
 
-  const result = solve(state, 1);
-  const { walk, candidates } = firstBreakCandidates(state);
-
-  panel.appendChild(renderStatus(state, result.solvable, result.reason));
-  panel.appendChild(renderChain(state));
-  panel.appendChild(renderCandidates(state, walk.openEnd, candidates, ctx));
+  panel.appendChild(renderStatus(state, analysis));
+  panel.appendChild(renderChain(state, analysis.walk));
+  panel.appendChild(renderCandidates(state, analysis.walk.openEnd, analysis.candidates, ctx));
   panel.appendChild(renderApproved(state, ctx));
-  panel.appendChild(renderExample(state, result.solvable));
+  panel.appendChild(renderExample(state, analysis));
 
   root.appendChild(panel);
 }
 
-function renderStatus(
-  state: FilmState,
-  solvable: boolean,
-  reason: string | undefined,
-): HTMLElement {
+function renderStatus(state: FilmState, analysis: RollAnalysis): HTMLElement {
   const div = document.createElement('div');
   if (!state.reelHead || !state.reelTail) {
     div.className = 'status-line warn';
     div.textContent = '请先在左侧指定整卷的卷首端与卷尾端。';
-  } else if (solvable) {
+  } else if (analysis.solvable) {
     div.className = 'status-line ok';
     div.textContent = `当前条件下存在完整拼卷方案（${state.segments.length} 段全部使用、已核定接缝全部保留）。`;
   } else {
     div.className = 'status-line err';
-    div.textContent = `整卷暂不可解：${reason ?? '条件冲突。'}`;
+    div.textContent = `整卷暂不可解：${analysis.reason ?? '条件冲突。'}`;
   }
   return div;
 }
@@ -55,10 +46,9 @@ function segLabel(state: FilmState, id: number): string {
   return s ? `S${s.id}` : `?${id}`;
 }
 
-function renderChain(state: FilmState): HTMLElement {
+function renderChain(state: FilmState, walk: PrefixWalk): HTMLElement {
   const wrap = document.createElement('div');
   wrap.innerHTML = '<h3>沿已核定接缝（从卷首）</h3>';
-  const walk = walkApprovedPrefix(state);
   const chain = document.createElement('div');
   chain.className = 'chain';
 
@@ -101,7 +91,7 @@ function renderChain(state: FilmState): HTMLElement {
 function renderCandidates(
   state: FilmState,
   openEnd: EndId | null,
-  candidates: { end: EndId; viaMarks: string[] }[],
+  candidates: CandidateJoin[],
   ctx: AppCtx,
 ): HTMLElement {
   const wrap = document.createElement('div');
@@ -207,18 +197,17 @@ function renderApproved(state: FilmState, ctx: AppCtx): HTMLElement {
   return wrap;
 }
 
-function renderExample(state: FilmState, solvable: boolean): HTMLElement {
+function renderExample(state: FilmState, analysis: RollAnalysis): HTMLElement {
   const wrap = document.createElement('div');
   wrap.innerHTML = '<h3>一条完整拼法示例</h3>';
   const box = document.createElement('div');
   box.className = 'solution-box';
-  if (!solvable) {
+  const sol = analysis.example;
+  if (!analysis.solvable || !sol) {
     box.textContent = '（无解）';
     wrap.appendChild(box);
     return wrap;
   }
-  const res = solve(state, 1);
-  const sol = res.solutions[0];
   const segById = new Map(state.segments.map((s) => [s.id, s]));
   const lines: string[] = [];
   sol.placements.forEach((p, idx) => {
